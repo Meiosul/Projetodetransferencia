@@ -1599,9 +1599,9 @@
             <div class="header-actions">
                 <div>
                     <h2 style="color:#1a237e;">🎟️ Créditos gerados</h2>
-                    <p style="color:#666;font-size:13px;">Registre o valor do crédito e acompanhe pagamentos totais ou parciais.</p>
+                    <p style="color:#666;font-size:13px;">Valores exibidos em dólares (US$). A alteração da moeda é apenas visual: os valores já registrados não são convertidos nem modificados.</p>
                 </div>
-                <div class="search-box">
+                <div style="display:flex;gap:10px;flex-wrap:wrap;">
                     <select id="filtroStatusCreditos" onchange="loadCreditos()">
                         <option value="">Todos os status</option>
                         <option value="aguardando_valor">Aguardando valor</option>
@@ -1610,7 +1610,31 @@
                         <option value="pago">Pago</option>
                         <option value="cancelado">Cancelado</option>
                     </select>
-                    <input type="text" id="buscaCreditos" placeholder="Buscar cliente, vendedor ou produto..." oninput="loadCreditos()">
+                    <input type="text" id="buscaCreditos" placeholder="Buscar produto ou pedido..." oninput="loadCreditos()">
+                </div>
+            </div>
+            <div class="filters" style="background:#f8f9fa;padding:15px;border-radius:8px;">
+                <div class="form-group"><label>Data inicial</label><input type="date" id="creditoDataInicio" onchange="loadCreditos()"></div>
+                <div class="form-group"><label>Data final</label><input type="date" id="creditoDataFim" onchange="loadCreditos()"></div>
+                <div class="form-group"><label>Cliente</label><input type="text" id="creditoFiltroCliente" placeholder="Nome do cliente" oninput="loadCreditos()"></div>
+                <div class="form-group"><label>Vendedor</label><input type="text" id="creditoFiltroVendedor" placeholder="Nome do vendedor" oninput="loadCreditos()"></div>
+                <button class="btn btn-primary" onclick="limparFiltrosCreditos()">Limpar filtros</button>
+            </div>
+            <div class="stats-grid" id="creditosResumo">
+                <div class="stat-card"><h3>Saldo em aberto (filtro)</h3><div class="number" id="creditosTotalAberto">US$ 0,00</div></div>
+                <div class="stat-card"><h3>Total de créditos (filtro)</h3><div class="number" id="creditosTotalGerado">US$ 0,00</div></div>
+                <div class="stat-card"><h3>Clientes com crédito</h3><div class="number" id="creditosQtdClientes">0</div></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:10px 0;">
+                <h3 style="color:#1a237e;">Resumo por cliente</h3>
+                <small style="color:#666;">O saldo mostra quanto cada cliente ainda tem disponível/em aberto.</small>
+            </div>
+            <div id="creditosResumoClientes"></div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:25px;">
+                <h3 style="color:#1a237e;">Lançamentos de créditos</h3>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <span id="creditosSelecionadosInfo" style="font-size:13px;color:#555;">0 selecionados</span>
+                    <button class="btn btn-success" id="btnLiquidarCreditosSelecionados" onclick="liquidarCreditosSelecionados()">✓ Liquidar selecionados</button>
                 </div>
             </div>
             <div id="creditosTabela"></div>
@@ -6048,14 +6072,24 @@
             })[caractere]);
         }
 
-        function loadCreditos() {
-            const container = document.getElementById('creditosTabela');
-            if (!container) return;
+        function formatarValorCredito(valor) {
+            return `US$ ${Number(valor || 0).toLocaleString('pt-BR', {
+                minimumFractionDigits: 2, maximumFractionDigits: 2
+            })}`;
+        }
 
-            const busca = (document.getElementById('buscaCreditos')?.value || '').trim().toLowerCase();
-            const statusFiltro = document.getElementById('filtroStatusCreditos')?.value || '';
-            const creditos = getCreditos().map(c => {
-                // Compatibilidade: créditos antigos não guardavam o cliente; recupera pela venda original.
+        function limparFiltrosCreditos() {
+            ['creditoDataInicio', 'creditoDataFim', 'creditoFiltroCliente', 'creditoFiltroVendedor',
+             'filtroStatusCreditos', 'buscaCreditos'].forEach(id => {
+                const campo = document.getElementById(id);
+                if (campo) campo.value = '';
+            });
+            loadCreditos();
+        }
+
+        function obterCreditosComCliente() {
+            return getCreditos().map(c => {
+                // Compatibilidade: créditos antigos podem não ter o cliente gravado diretamente.
                 const vendaOrigem = getVendas().find(v => String(v.id) === String(c.vendaId));
                 const clienteIdCredito = c.clienteId != null ? c.clienteId : vendaOrigem?.clienteId;
                 const clienteCadastro = clientes.find(cl => String(cl.id) === String(clienteIdCredito));
@@ -6063,32 +6097,117 @@
                     (clienteCadastro ? `${clienteCadastro.nome || ''} ${clienteCadastro.sobrenome || ''}`.trim() : '') ||
                     'Cliente não identificado';
                 return { ...c, clienteId: clienteIdCredito, clienteNome: nomeCliente };
-            }).filter(c => {
+            });
+        }
+
+        function obterCreditosFiltrados() {
+            const busca = (document.getElementById('buscaCreditos')?.value || '').trim().toLowerCase();
+            const clienteFiltro = (document.getElementById('creditoFiltroCliente')?.value || '').trim().toLowerCase();
+            const vendedorFiltro = (document.getElementById('creditoFiltroVendedor')?.value || '').trim().toLowerCase();
+            const statusFiltro = document.getElementById('filtroStatusCreditos')?.value || '';
+            const dataInicio = document.getElementById('creditoDataInicio')?.value || '';
+            const dataFim = document.getElementById('creditoDataFim')?.value || '';
+
+            return obterCreditosComCliente().filter(c => {
                 const produtosTexto = (c.produtos || []).map(p => p.descricao || '').join(' ').toLowerCase();
-                const matchBusca = !busca ||
-                    (c.clienteNome || '').toLowerCase().includes(busca) ||
-                    (c.vendedor || '').toLowerCase().includes(busca) ||
-                    produtosTexto.includes(busca) ||
+                const dataCredito = String(c.data || '').slice(0, 10);
+                const matchBusca = !busca || produtosTexto.includes(busca) ||
                     String(c.pedidoNumero || '').toLowerCase().includes(busca);
+                const matchCliente = !clienteFiltro || (c.clienteNome || '').toLowerCase().includes(clienteFiltro);
+                const matchVendedor = !vendedorFiltro || (c.vendedor || '').toLowerCase().includes(vendedorFiltro);
                 const matchStatus = !statusFiltro || (c.status || 'aberto') === statusFiltro;
-                return matchBusca && matchStatus;
+                const matchInicio = !dataInicio || (dataCredito && dataCredito >= dataInicio);
+                const matchFim = !dataFim || (dataCredito && dataCredito <= dataFim);
+                return matchBusca && matchCliente && matchVendedor && matchStatus && matchInicio && matchFim;
             }).sort((a, b) => new Date(b.data) - new Date(a.data));
+        }
+
+        function atualizarSelecaoCreditos() {
+            const selecionados = document.querySelectorAll('.credito-selecionar:checked').length;
+            const info = document.getElementById('creditosSelecionadosInfo');
+            const botao = document.getElementById('btnLiquidarCreditosSelecionados');
+            if (info) info.textContent = `${selecionados} selecionado(s)`;
+            if (botao) botao.disabled = selecionados === 0;
+            const todos = document.getElementById('selecionarTodosCreditos');
+            const caixas = [...document.querySelectorAll('.credito-selecionar')];
+            if (todos) {
+                todos.checked = caixas.length > 0 && caixas.every(c => c.checked);
+                todos.indeterminate = selecionados > 0 && selecionados < caixas.length;
+            }
+        }
+
+        function selecionarTodosCreditos(checkbox) {
+            document.querySelectorAll('.credito-selecionar').forEach(c => {
+                c.checked = checkbox.checked;
+            });
+            atualizarSelecaoCreditos();
+        }
+
+        function atualizarResumoCreditos(creditos) {
+            const totalGerado = creditos.reduce((s, c) => s + (Number(c.valorCredito) || 0), 0);
+            const totalAberto = creditos.reduce((s, c) => {
+                if (['pago', 'cancelado'].includes(c.status)) return s;
+                return s + Math.max(0, (Number(c.valorCredito) || 0) - (Number(c.valorPago) || 0));
+            }, 0);
+            const clientesResumo = new Map();
+
+            creditos.forEach(c => {
+                const nome = c.clienteNome || 'Cliente não identificado';
+                if (!clientesResumo.has(nome)) clientesResumo.set(nome, { nome, gerado: 0, pago: 0, saldo: 0, quantidade: 0 });
+                const item = clientesResumo.get(nome);
+                const valor = Number(c.valorCredito) || 0;
+                const pago = Number(c.valorPago) || 0;
+                item.gerado += valor;
+                item.pago += pago;
+                if (!['pago', 'cancelado'].includes(c.status)) item.saldo += Math.max(0, valor - pago);
+                item.quantidade++;
+            });
+
+            document.getElementById('creditosTotalAberto').textContent = formatarValorCredito(totalAberto);
+            document.getElementById('creditosTotalGerado').textContent = formatarValorCredito(totalGerado);
+            document.getElementById('creditosQtdClientes').textContent = clientesResumo.size;
+
+            const resumoEl = document.getElementById('creditosResumoClientes');
+            const lista = [...clientesResumo.values()].sort((a, b) => b.saldo - a.saldo);
+            if (!lista.length) {
+                resumoEl.innerHTML = '<p style="padding:15px;color:#666;text-align:center;">Nenhum cliente encontrado para os filtros selecionados.</p>';
+                return;
+            }
+            resumoEl.innerHTML = `<div class="table-responsive"><table>
+                <thead><tr><th>Cliente</th><th>Lançamentos</th><th>Total gerado</th><th>Total pago</th><th>Saldo em aberto</th></tr></thead>
+                <tbody>${lista.map(item => `<tr>
+                    <td><strong>${escapeHTML(item.nome)}</strong></td>
+                    <td>${item.quantidade}</td>
+                    <td>${formatarValorCredito(item.gerado)}</td>
+                    <td>${formatarValorCredito(item.pago)}</td>
+                    <td style="font-weight:bold;color:${item.saldo > 0 ? '#c62828' : '#2e7d32'};">${formatarValorCredito(item.saldo)}</td>
+                </tr>`).join('')}</tbody></table></div>`;
+        }
+
+        function loadCreditos() {
+            const container = document.getElementById('creditosTabela');
+            if (!container) return;
+
+            const creditos = obterCreditosFiltrados();
+            atualizarResumoCreditos(creditos);
 
             if (!creditos.length) {
                 container.innerHTML = '<p style="text-align:center;padding:25px;color:#666;">Nenhum crédito encontrado.</p>';
+                atualizarSelecaoCreditos();
                 return;
             }
 
             let html = `<div class="table-responsive"><table>
                 <thead><tr>
+                    <th><input type="checkbox" id="selecionarTodosCreditos" title="Selecionar todos os créditos exibidos" onchange="selecionarTodosCreditos(this)"></th>
                     <th>Data / Pedido</th><th>Cliente</th><th>Vendedor</th><th>Produtos vendidos</th>
-                    <th>Valor do crédito (R$)</th><th>Pago (R$)</th><th>Falta (R$)</th><th>Status</th><th>Ações</th>
+                    <th>Valor do crédito (US$)</th><th>Pago (US$)</th><th>Falta (US$)</th><th>Status</th><th>Ações</th>
                 </tr></thead><tbody>`;
 
             creditos.forEach(c => {
                 const valor = Number(c.valorCredito) || 0;
                 const pago = Number(c.valorPago) || 0;
-                const saldo = Math.max(0, valor - pago);
+                const saldo = ['pago', 'cancelado'].includes(c.status) ? 0 : Math.max(0, valor - pago);
                 const produtos = (c.produtos || []).map(p =>
                     `${escapeHTML(p.descricao || 'Produto')} (Qtd: ${Number(p.quantidade) || 0})`
                 ).join('<br>') || '-';
@@ -6101,6 +6220,7 @@
                 }[c.status || 'aberto'] || 'Em aberto';
                 const encerrado = ['pago', 'cancelado'].includes(c.status);
                 html += `<tr>
+                    <td>${!encerrado && valor > pago ? `<input type="checkbox" class="credito-selecionar" value="${escapeHTML(c.id)}" aria-label="Selecionar crédito de ${escapeHTML(c.clienteNome)}" onchange="atualizarSelecaoCreditos()">` : '-'}</td>
                     <td>${formatarDataCredito(c.data)}<br><small>${escapeHTML(c.pedidoNumero || '')}</small></td>
                     <td><strong>${escapeHTML(c.clienteNome || 'Cliente não identificado')}</strong></td>
                     <td>${escapeHTML(c.vendedor || '-')}</td>
@@ -6111,8 +6231,8 @@
                             ${encerrado ? 'disabled' : ''} style="width:125px;padding:7px;border:1px solid #ddd;border-radius:4px;">
                         ${!encerrado ? `<button class="btn-acao btn-info" onclick="salvarValorCredito('${escapeHTML(c.id)}')">Salvar</button>` : ''}
                     </td>
-                    <td>R$ ${pago.toFixed(2)}</td>
-                    <td style="font-weight:bold;color:${saldo > 0 ? '#c62828' : '#2e7d32'};">R$ ${saldo.toFixed(2)}</td>
+                    <td>${formatarValorCredito(pago)}</td>
+                    <td style="font-weight:bold;color:${saldo > 0 ? '#c62828' : '#2e7d32'};">${formatarValorCredito(saldo)}</td>
                     <td>${statusLabel}</td>
                     <td style="min-width:190px;">
                         ${!encerrado ? `<button class="btn-acao btn-success" onclick="marcarCreditoPago('${escapeHTML(c.id)}')">Pago</button>
@@ -6123,6 +6243,61 @@
             });
             html += '</tbody></table></div>';
             container.innerHTML = html;
+            atualizarSelecaoCreditos();
+        }
+
+        async function liquidarCreditosSelecionados() {
+            const ids = [...document.querySelectorAll('.credito-selecionar:checked')].map(c => String(c.value));
+            if (!ids.length) {
+                alert('Selecione ao menos um crédito para liquidar.');
+                return;
+            }
+
+            const creditos = getCreditos().filter(c => ids.includes(String(c.id)) && !['pago', 'cancelado'].includes(c.status));
+            const liquidaveis = creditos.filter(c => {
+                const valor = Number(c.valorCredito) || 0;
+                const pago = Number(c.valorPago) || 0;
+                return valor > 0 && valor - pago > 0.009;
+            });
+            if (!liquidaveis.length) {
+                alert('Os créditos selecionados não possuem saldo válido para liquidação. Confira se o valor foi informado.');
+                return;
+            }
+
+            const total = liquidaveis.reduce((s, c) => s + Math.max(0, (Number(c.valorCredito) || 0) - (Number(c.valorPago) || 0)), 0);
+            if (!confirm(`Confirma a liquidação de ${liquidaveis.length} crédito(s), totalizando ${formatarValorCredito(total)}? Esta ação quitará o saldo restante de cada crédito selecionado.`)) return;
+
+            const antes = liquidaveis.map(c => ({ credito: c, dados: JSON.parse(JSON.stringify(c)) }));
+            const agora = new Date().toISOString();
+            liquidaveis.forEach(c => {
+                const saldoLiquidado = Number(((Number(c.valorCredito) || 0) - (Number(c.valorPago) || 0)).toFixed(2));
+                c.valorPago = Number((Number(c.valorCredito) || 0).toFixed(2));
+                c.saldo = 0;
+                c.status = 'pago';
+                c.dataPagamento = agora;
+                c.ultimoPagamento = agora;
+                if (!Array.isArray(c.historicoPagamentos)) c.historicoPagamentos = [];
+                c.historicoPagamentos.push({
+                    data: agora,
+                    valor: saldoLiquidado,
+                    tipo: 'liquidacao_em_lote',
+                    usuario: usuarioLogado ? usuarioLogado.nome : ''
+                });
+            });
+
+            const salvou = await salvarDadosFirebase();
+            if (!salvou) {
+                antes.forEach(item => {
+                    Object.keys(item.credito).forEach(k => delete item.credito[k]);
+                    Object.assign(item.credito, item.dados);
+                });
+                alert('Não foi possível confirmar a gravação no Firebase. As alterações foram revertidas nesta tela. Tente novamente.');
+                loadCreditos();
+                return;
+            }
+
+            loadCreditos();
+            alert(`${liquidaveis.length} crédito(s) liquidado(s) com sucesso. Total: ${formatarValorCredito(total)}.`);
         }
 
         async function salvarValorCredito(id) {
@@ -6170,7 +6345,7 @@
                 return;
             }
             const saldoAtual = Math.max(0, valorCredito - (Number(credito.valorPago) || 0));
-            const entrada = prompt(`Informe o valor pago agora. Falta R$ ${saldoAtual.toFixed(2)}:`);
+            const entrada = prompt(`Informe o valor pago agora. Falta US$ ${saldoAtual.toFixed(2)}:`);
             if (entrada === null) return;
             const valorPagoAgora = Number(String(entrada).replace(',', '.'));
             if (!Number.isFinite(valorPagoAgora) || valorPagoAgora <= 0 || valorPagoAgora > saldoAtual + 0.01) {
