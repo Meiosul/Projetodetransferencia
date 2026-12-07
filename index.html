@@ -1588,8 +1588,11 @@
                         <option value="Sanga Puitã">Sanga Puitã</option>
                         <option value="Filial">Filial</option>
                     </select>
+                    <input type="date" id="filterVendasDataInicio" aria-label="Data inicial" title="Data inicial" onchange="filterVendas()">
+                    <input type="date" id="filterVendasDataFim" aria-label="Data final" title="Data final" onchange="filterVendas()">
                 </div>
-                <button class="btn btn-success" onclick="openModal('modalVenda')">+ Nova Venda</button>
+                <button class="btn btn-primary" onclick="document.getElementById('filterVendasDataInicio').value='';document.getElementById('filterVendasDataFim').value='';filterVendas()">Limpar datas</button>
+                <button class="btn btn-success" onclick="editingVendaId=null;openModal('modalVenda')">+ Nova Venda</button>
             </div>
             <div id="vendasTable"></div>
         </div>
@@ -2228,7 +2231,7 @@
     <div class="modal" id="modalVenda">
         <div class="modal-content">
             <div class="modal-header">
-                <h2>Nova Venda</h2>
+                <h2 id="tituloModalVenda">Nova Venda</h2>
                 <span class="close" onclick="closeModal('modalVenda')">&times;</span>
             </div>
             <form id="formVenda">
@@ -2259,6 +2262,12 @@
                         </select>
                         <input type="text" id="vendaLocalOutros" placeholder="Digite o local" class="local-outros-input" style="margin-top:5px;">
                     </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Data da venda</label>
+                    <input type="date" id="vendaData" required>
+                    <small style="color:#666;">Você pode informar uma data retroativa.</small>
                 </div>
 
                 <div class="form-group">
@@ -2324,7 +2333,7 @@
                     <small style="color:#666;">Ao marcar, esta venda também será registrada na aba Créditos para controle do valor gerado e dos pagamentos.</small>
                 </div>
 
-                <button type="submit" class="btn btn-success" style="width: 100%;">Registrar Venda e Emitir Pedido</button>
+                <button type="submit" id="btnSalvarVenda" class="btn btn-success" style="width: 100%;">Registrar Venda e Emitir Pedido</button>
             </form>
         </div>
     </div>
@@ -2586,6 +2595,7 @@
         let filialAtual = 'toledo';
         let cotacaoDolar = 0;
         let dataCotacao = '';
+        let editingVendaId = null;
         
         let dados = {
             toledo: {
@@ -3314,7 +3324,31 @@
                 document.body.style.overflow = 'hidden';
                 
                 if (id === 'modalVenda') {
+                    if (editingVendaId === null) {
+                        document.getElementById('vendaData').value = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; })();
+                        document.getElementById('tituloModalVenda').textContent = 'Nova Venda';
+                        document.getElementById('btnSalvarVenda').textContent = 'Registrar Venda e Emitir Pedido';
+                        document.getElementById('produtosContainer').innerHTML = `
+                            <div class="produto-item">
+                                <select class="vendaPneu" required></select>
+                                <input type="number" class="vendaQuantidade" placeholder="Qtd" min="1" required>
+                                <input type="number" class="vendaValorUnitario" placeholder="Valor Unitário" step="0.01" min="0" required>
+                                <select class="vendaMoeda" onchange="updateTotalPreview()"><option value="BRL">R$</option><option value="USD">US$</option></select>
+                                <button type="button" class="btn btn-danger" onclick="removerProduto(this)">✕</button>
+                            </div>`;
+                        document.getElementById('pagamentosContainer').innerHTML = `
+                            <div class="pagamento-item">
+                                <select class="vendaMetodo" required onchange="toggleChequeFields(this)">
+                                    <option value="Dinheiro">Dinheiro</option><option value="Cartão">Cartão</option><option value="Pix">Pix</option><option value="Cheque">Cheque</option><option value="Carteira">Carteira</option>
+                                </select>
+                                <select class="vendaMoedaPagamento" onchange="updateTotalPreview()" style="flex:0 0 90px;"><option value="BRL">R$</option><option value="USD">US$</option></select>
+                                <input type="number" class="vendaValorPagamento" placeholder="Valor" step="0.01" required>
+                                <div class="chequeFields" style="display:none;"><input type="text" class="vendaChequeNome" placeholder="Nome no Cheque"><input type="text" class="vendaChequeNumero" placeholder="Nº do Cheque"><input type="text" class="vendaChequeTelefone" placeholder="Telefone"></div>
+                                <button type="button" class="btn btn-danger" onclick="removerPagamento(this)">✕</button>
+                            </div>`;
+                    }
                     loadVendaSelects();
+                    document.querySelectorAll('#produtosContainer .vendaQuantidade, #produtosContainer .vendaValorUnitario').forEach(campo => campo.oninput = updateTotalPreview);
                     updateTotalPreview();
                     document.getElementById('vendaVendedor').value = ''; // preenchimento manual em cada nova venda
                     const gerarCreditosEl = document.getElementById('vendaGerarCreditos');
@@ -4760,6 +4794,9 @@
             const local = getLocalSelecionado();
             const clienteId = parseInt(document.getElementById('vendaClienteId').value);
             const gerarCreditos = document.getElementById('vendaGerarCreditos')?.checked === true;
+            const dataInformada = document.getElementById('vendaData')?.value;
+            if (!dataInformada) { alert('Informe a data da venda.'); return; }
+            const dataVendaISO = new Date(`${dataInformada}T12:00:00`).toISOString();
 
             if (!vendedor) {
                 alert('Preencha o nome do vendedor.');
@@ -4800,8 +4837,13 @@
                     return;
                 }
                 
-                if (pneu.quantidade < quantidade) {
-                    alert(`Estoque insuficiente para ${pneu.marca || 'pneu'}. Disponível: ${pneu.quantidade}`);
+                const quantidadeAnterior = editingVendaId !== null
+                    ? (getVendas().find(v => v.id === editingVendaId)?.produtos || [])
+                        .filter(itemAntigo => itemAntigo.pneuId === pneuId)
+                        .reduce((soma, itemAntigo) => soma + (Number(itemAntigo.quantidade) || 0), 0)
+                    : 0;
+                if (pneu.quantidade + quantidadeAnterior < quantidade) {
+                    alert(`Estoque insuficiente para ${pneu.marca || 'pneu'}. Disponível para esta alteração: ${pneu.quantidade + quantidadeAnterior}`);
                     return;
                 }
 
@@ -4830,6 +4872,22 @@
                     moeda: moeda,
                     cotacaoUsada: cot.valor > 0 ? cot.valor : null
                 });
+            }
+
+            // Validação agrupada: impede que linhas repetidas do mesmo pneu ultrapassem o saldo disponível.
+            const quantidadesNovasPorPneu = {};
+            produtos.forEach(p => { quantidadesNovasPorPneu[p.pneuId] = (quantidadesNovasPorPneu[p.pneuId] || 0) + p.quantidade; });
+            for (const [pneuIdStr, quantidadeNova] of Object.entries(quantidadesNovasPorPneu)) {
+                const pneu = getEstoque().find(e => e.id === Number(pneuIdStr));
+                const quantidadeAnterior = editingVendaId !== null
+                    ? (getVendas().find(v => v.id === editingVendaId)?.produtos || [])
+                        .filter(p => p.pneuId === Number(pneuIdStr))
+                        .reduce((soma, p) => soma + (Number(p.quantidade) || 0), 0)
+                    : 0;
+                if (!pneu || Number(pneu.quantidade || 0) + quantidadeAnterior < quantidadeNova) {
+                    alert(`Estoque insuficiente para ${pneu ? (pneu.marca || 'pneu') : 'o produto selecionado'}. Disponível para esta alteração: ${Number(pneu?.quantidade || 0) + quantidadeAnterior}`);
+                    return;
+                }
             }
 
             const pagamentos = [];
@@ -4898,32 +4956,130 @@
                 }
             }
 
-            // ATUALIZAR ESTOQUE - REMOVER QUANTIDADE VENDIDA
             const estoque = getEstoque();
-            produtos.forEach(p => {
-                const pneu = estoque.find(e => e.id === p.pneuId);
-                if (pneu) {
-                    pneu.quantidade -= p.quantidade;
-                    if (pneu.quantidade < 0) pneu.quantidade = 0;
-                }
-            });
-
             const vendas = getVendas();
-            const venda = {
-                id: getNextId('venda'),
-                clienteId,
-                vendedor: vendedor,
-                local: local,
-                produtos: JSON.parse(JSON.stringify(produtos)),
-                pagamentos: JSON.parse(JSON.stringify(pagamentos)),
-                total: totalVendaBRL,
-                totalUSD: totalVendaUSD,
-                cotacaoUsada: cot.valor > 0 ? cot.valor : null,
-                data: new Date().toISOString(),
-                filial: filialAtual
-            };
+            let venda;
+            let pedido;
+            let carteiraExistente = getCarteira().find(c => c.vendaId === editingVendaId);
+            const pedidos = getPedidos();
 
-            vendas.push(venda);
+            if (editingVendaId !== null) {
+                venda = vendas.find(v => v.id === editingVendaId);
+                if (!venda) { alert('Venda não encontrada para edição.'); return; }
+                pedido = pedidos.find(p => p.vendaId === editingVendaId);
+                if (!pedido) { alert('O pedido vinculado a esta venda não foi encontrado. A edição foi cancelada para evitar inconsistência.'); return; }
+
+                // Não permite reduzir/remover um saldo de carteira já recebido.
+                const novoValorCarteira = pagamentos.filter(p => p.metodo === 'Carteira').reduce((sum, p) => sum + p.valor, 0);
+                const valorJaRecebidoCarteira = Number(carteiraExistente?.valorPagoAcumuladoBRL) || 0;
+                const valorDescontadoCarteira = Number(carteiraExistente?.descontoAcumuladoBRL) || 0;
+                if (carteiraExistente && novoValorCarteira + 0.01 < valorJaRecebidoCarteira + valorDescontadoCarteira) {
+                    alert('O novo valor da Carteira não pode ser menor que o total já recebido ou descontado. Ajuste os pagamentos antes de salvar.');
+                    return;
+                }
+
+                // Devolve ao estoque os itens antigos e então baixa os novos itens.
+                (venda.produtos || []).forEach(itemAntigo => {
+                    const pneuAntigo = estoque.find(e => e.id === itemAntigo.pneuId);
+                    if (pneuAntigo) pneuAntigo.quantidade += Number(itemAntigo.quantidade) || 0;
+                });
+                produtos.forEach(itemNovo => {
+                    const pneuNovo = estoque.find(e => e.id === itemNovo.pneuId);
+                    if (pneuNovo) pneuNovo.quantidade -= itemNovo.quantidade;
+                });
+
+                Object.assign(venda, {
+                    clienteId, vendedor, local,
+                    produtos: JSON.parse(JSON.stringify(produtos)),
+                    pagamentos: JSON.parse(JSON.stringify(pagamentos)),
+                    total: totalVendaBRL, totalUSD: totalVendaUSD,
+                    cotacaoUsada: cot.valor > 0 ? cot.valor : null,
+                    data: dataVendaISO, filial: filialAtual
+                });
+                Object.assign(pedido, {
+                    vendaId: venda.id, clienteId, vendedor, local,
+                    produtos: JSON.parse(JSON.stringify(produtos)),
+                    pagamentos: JSON.parse(JSON.stringify(venda.pagamentos)),
+                    total: totalVendaBRL, totalUSD: totalVendaUSD,
+                    cotacaoUsada: cot.valor > 0 ? cot.valor : null,
+                    data: dataVendaISO, filial: filialAtual
+                });
+            } else {
+                // ATUALIZAR ESTOQUE - REMOVER QUANTIDADE VENDIDA
+                produtos.forEach(p => {
+                    const pneu = estoque.find(e => e.id === p.pneuId);
+                    if (pneu) pneu.quantidade -= p.quantidade;
+                });
+
+                venda = {
+                    id: getNextId('venda'), clienteId, vendedor, local,
+                    produtos: JSON.parse(JSON.stringify(produtos)),
+                    pagamentos: JSON.parse(JSON.stringify(pagamentos)),
+                    total: totalVendaBRL, totalUSD: totalVendaUSD,
+                    cotacaoUsada: cot.valor > 0 ? cot.valor : null,
+                    data: dataVendaISO, filial: filialAtual
+                };
+                vendas.push(venda);
+
+                pedido = {
+                    id: getNextId('pedido'),
+                    numero: `PED-${String(getNextId('pedido')).padStart(4, '0')}`,
+                    vendaId: venda.id, clienteId, vendedor, local,
+                    produtos: JSON.parse(JSON.stringify(produtos)),
+                    pagamentos: JSON.parse(JSON.stringify(pagamentos)),
+                    total: totalVendaBRL, totalUSD: totalVendaUSD,
+                    cotacaoUsada: cot.valor > 0 ? cot.valor : null,
+                    data: dataVendaISO, filial: filialAtual
+                };
+                pedidos.push(pedido);
+            }
+
+            // Mantém a carteira vinculada ao mesmo registro, preservando baixas já realizadas.
+            const valorCarteiraAtual = pagamentos.filter(p => p.metodo === 'Carteira').reduce((sum, p) => sum + p.valor, 0);
+            if (valorCarteiraAtual > 0) {
+                let registroCarteira = carteiraExistente;
+                if (!registroCarteira) {
+                    registroCarteira = {
+                        id: getNextId('carteira'), vendaId: venda.id, clienteId, vendedor, local,
+                        pedidoNumero: pedido.numero, valor: Number(valorCarteiraAtual.toFixed(2)),
+                        status: 'aberto', data: dataVendaISO, dataBaixa: null, metodoBaixa: null,
+                        usuarioBaixa: null, filial: filialAtual, valorPagoAcumuladoBRL: 0,
+                        descontoAcumuladoBRL: 0, saldoRestanteBRL: Number(valorCarteiraAtual.toFixed(2)), baixas: []
+                    };
+                    getCarteira().push(registroCarteira);
+                } else {
+                    const pago = Number(registroCarteira.valorPagoAcumuladoBRL) || 0;
+                    const desconto = Number(registroCarteira.descontoAcumuladoBRL) || 0;
+                    registroCarteira.valor = Number(valorCarteiraAtual.toFixed(2));
+                    registroCarteira.clienteId = clienteId;
+                    registroCarteira.vendedor = vendedor;
+                    registroCarteira.local = local;
+                    registroCarteira.pedidoNumero = pedido.numero;
+                    registroCarteira.data = dataVendaISO;
+                    registroCarteira.saldoRestanteBRL = Math.max(0, Number((valorCarteiraAtual - pago - desconto).toFixed(2)));
+                    registroCarteira.status = registroCarteira.saldoRestanteBRL <= 0.009 ? 'pago' : 'aberto';
+                }
+                venda.pagamentos.forEach(p => { if (p.metodo === 'Carteira') p.carteiraId = registroCarteira.id; });
+                pedido.pagamentos = JSON.parse(JSON.stringify(venda.pagamentos));
+            } else if (carteiraExistente) {
+                if ((Number(carteiraExistente.valorPagoAcumuladoBRL) || 0) > 0 || (Number(carteiraExistente.descontoAcumuladoBRL) || 0) > 0) {
+                    alert('Esta venda possui baixas na Carteira e não pode remover essa forma de pagamento.'); return;
+                }
+                getCarteira().splice(getCarteira().indexOf(carteiraExistente), 1);
+                carteiraExistente = null;
+            }
+
+            // Atualiza os recebimentos originados diretamente desta venda sem apagar baixas posteriores da carteira.
+            getRecebimentos().splice(0, getRecebimentos().length, ...getRecebimentos().filter(r => r.sourceKey ? !r.sourceKey.startsWith(`venda:${venda.id}:`) : r.vendaId !== venda.id || r.origem !== 'Venda'));
+            pagamentos.filter(p => p.metodo !== 'Carteira').forEach(p => registrarRecebimento({
+                sourceKey: `venda:${venda.id}:${venda.pagamentos.indexOf(p)}`, origem: 'Venda', vendaId: venda.id,
+                pedidoNumero: pedido.numero, clienteId: venda.clienteId, vendedor: venda.vendedor, local: venda.local,
+                metodo: p.metodo, valor: Number(p.valor) || 0, moeda: p.moeda || 'BRL',
+                valorOriginal: p.valorOriginal != null ? p.valorOriginal : Number(p.valor) || 0,
+                data: venda.data, detalhe: p.metodo === 'Cheque' ? `Cheque ${p.chequeNumero || ''} - ${p.chequeNome || ''}` : (p.moeda === 'USD' ? `US$ ${(p.valorOriginal || 0).toFixed(2)}` : ''),
+                usuario: usuarioLogado ? usuarioLogado.nome : ''
+            }));
+
             // Cada parcela efetivamente recebida vira um lançamento próprio no caixa.
             pagamentos.filter(p => p.metodo !== 'Carteira').forEach((p, i) => registrarRecebimento({
                 sourceKey: `venda:${venda.id}:${venda.pagamentos.indexOf(p)}`, origem: 'Venda', vendaId: venda.id, pedidoNumero: null, clienteId: venda.clienteId,
@@ -4934,49 +5090,31 @@
             }));
 
             if (valorCarteira > 0) {
-                const carteira = getCarteira();
-                const registroCarteira = {
-                    id: getNextId('carteira'),
-                    vendaId: venda.id,
-                    clienteId: venda.clienteId,
-                    vendedor: venda.vendedor,
-                    local: venda.local,
-                    pedidoNumero: null,
-                    valor: parseFloat(valorCarteira.toFixed(2)),
-                    status: 'aberto',
-                    data: venda.data,
-                    dataBaixa: null,
-                    metodoBaixa: null,
-                    usuarioBaixa: null,
-                    filial: filialAtual
-                };
-                carteira.push(registroCarteira);
-                venda.pagamentos.forEach(p => {
-                    if (p.metodo === 'Carteira') p.carteiraId = registroCarteira.id;
-                });
+                const registroCarteira = getCarteira().find(c => c.vendaId === venda.id);
+                if (registroCarteira) {
+                    registroCarteira.pedidoNumero = pedido.numero;
+                    registroCarteira.clienteId = venda.clienteId;
+                    registroCarteira.vendedor = venda.vendedor;
+                    registroCarteira.local = venda.local;
+                }
             }
 
-            const pedidos = getPedidos();
-            const pedido = {
-                id: getNextId('pedido'),
-                numero: `PED-${String(getNextId('pedido')).padStart(4, '0')}`,
-                vendaId: venda.id,
-                clienteId,
-                vendedor: vendedor,
-                local: local,
-                produtos: JSON.parse(JSON.stringify(produtos)),
-                pagamentos: JSON.parse(JSON.stringify(pagamentos)),
-                total: totalVendaBRL,
-                totalUSD: totalVendaUSD,
-                cotacaoUsada: cot.valor > 0 ? cot.valor : null,
-                data: new Date().toISOString(),
-                filial: filialAtual
-            };
-
-            pedidos.push(pedido);
-
+            // Sincroniza eventual crédito vinculado sem alterar valores já lançados manualmente.
+            const creditoExistente = getCreditos().find(c => c.vendaId === venda.id);
+            if (editingVendaId !== null && creditoExistente) {
+                const clienteCredito = clientes.find(c => String(c.id) === String(clienteId));
+                creditoExistente.clienteId = clienteId;
+                creditoExistente.clienteNome = clienteCredito ? `${clienteCredito.nome || ''} ${clienteCredito.sobrenome || ''}`.trim() : 'Cliente não identificado';
+                creditoExistente.vendedor = vendedor;
+                creditoExistente.data = venda.data;
+                creditoExistente.pedidoNumero = pedido.numero;
+                creditoExistente.produtos = produtos.map(p => {
+                    const pneu = estoque.find(e => e.id === p.pneuId) || {};
+                    return { pneuId: p.pneuId, descricao: [pneu.marca, pneu.medida, pneu.profundidade].filter(Boolean).join(' - ') || `Produto ${p.pneuId}`, quantidade: p.quantidade };
+                });
+            }
             // Registra o crédito separado da venda, sem alterar os pagamentos ou o caixa.
-            if (gerarCreditos) {
+            if (editingVendaId === null && gerarCreditos) {
                 const produtosCredito = produtos.map(p => {
                     const pneu = estoque.find(e => e.id === p.pneuId) || {};
                     return {
@@ -5008,11 +5146,15 @@
                 });
             }
 
-            getRecebimentos().filter(r => r.vendaId === venda.id && !r.pedidoNumero).forEach(r => r.pedidoNumero = pedido.numero);
+            getRecebimentos().filter(r => r.vendaId === venda.id).forEach(r => r.pedidoNumero = pedido.numero);
             const carteiraVenda = getCarteira().filter(c => c.vendaId === venda.id);
             carteiraVenda.forEach(c => c.pedidoNumero = pedido.numero);
 
+            const vendaFoiEditada = editingVendaId !== null;
+            editingVendaId = null;
             closeModal('modalVenda');
+            document.getElementById('tituloModalVenda').textContent = 'Nova Venda';
+            document.getElementById('btnSalvarVenda').textContent = 'Registrar Venda e Emitir Pedido';
             const gerarCreditosReset = document.getElementById('vendaGerarCreditos');
             if (gerarCreditosReset) gerarCreditosReset.checked = false;
 
@@ -5067,7 +5209,7 @@
             loadEstoque();
             atualizarBadges();
             atualizarFiltrosVendedor();
-            alert(`Venda registrada com sucesso! Pedido ${pedido.numero} emitido.`);
+            alert(vendaFoiEditada ? `Venda e pedido ${pedido.numero} atualizados com sucesso! Estoque sincronizado.` : `Venda registrada com sucesso! Pedido ${pedido.numero} emitido.`);
         });
 
         function loadVendas() {
@@ -5078,6 +5220,8 @@
             const metodo = document.getElementById('filterVendasMetodo')?.value || '';
             const vendedor = document.getElementById('filterVendasVendedor')?.value || '';
             const local = document.getElementById('filterVendasLocal')?.value || '';
+            const dataInicio = document.getElementById('filterVendasDataInicio')?.value || '';
+            const dataFim = document.getElementById('filterVendasDataFim')?.value || '';
             const vendas = getVendas();
 
             let filtered = vendas.filter(venda => {
@@ -5086,8 +5230,13 @@
                     (venda.vendedor ? venda.vendedor.toLowerCase().includes(search) : false);
                 const matchMetodo = !metodo || venda.pagamentos.some(p => p.metodo === metodo);
                 const matchVendedor = !vendedor || venda.vendedor === vendedor;
+                const dataVenda = venda.data ? new Date(venda.data).toISOString().slice(0, 10) : '';
                 const matchLocal = !local || venda.local === local;
-                return matchSearch && matchMetodo && matchVendedor && matchLocal;
+                const matchDataInicio = !dataInicio || dataVenda >= dataInicio;
+                const matchDataFim = !dataFim || dataVenda <= dataFim;
+                const pedidoRelacionado = getPedidos().find(p => p.vendaId === venda.id);
+                const matchNumeroPedido = !search || String(pedidoRelacionado?.numero || '').toLowerCase().includes(search);
+                return (matchSearch || matchNumeroPedido) && matchMetodo && matchVendedor && matchLocal && matchDataInicio && matchDataFim;
             });
 
             if (filtered.length === 0) {
@@ -5097,12 +5246,13 @@
 
             let html = `<div class="table-responsive"><table>
                 <thead><tr>
-                    <th>ID</th><th>Cliente</th><th>Vendedor</th><th>Local</th>
-                    <th>Produtos</th><th>Qtd</th><th>Total</th><th>Moeda</th><th>Pagamentos</th><th>Data</th><th style="min-width:280px;">Ações</th>
+                    <th>ID Venda</th><th>Nº Pedido</th><th>Cliente</th><th>Vendedor</th><th>Local</th>
+                    <th>Produtos</th><th>Qtd</th><th>Total</th><th>Moeda</th><th>Pagamentos</th><th>Data</th><th style="min-width:360px;">Ações</th>
                 </tr></thead><tbody>`;
 
             filtered.forEach(venda => {
                 const cliente = clientes.find(c => c.id === venda.clienteId);
+                const pedidoRelacionado = getPedidos().find(p => p.vendaId === venda.id);
                 const qtdTotal = venda.produtos.reduce((s, p) => s + p.quantidade, 0);
                 const produtosStr = venda.produtos.map(p => {
                     const pneu = getEstoque().find(e => e.id === p.pneuId);
@@ -5128,6 +5278,7 @@
 
                 html += `<tr>
                     <td>${venda.id}</td>
+                    <td><strong>${pedidoRelacionado?.numero || '—'}</strong></td>
                     <td>${cliente ? cliente.nome + ' ' + cliente.sobrenome : 'N/A'}</td>
                     <td>${venda.vendedor || 'N/A'}</td>
                     <td>${venda.local || 'N/A'}</td>
@@ -5139,7 +5290,8 @@
                     <td>${new Date(venda.data).toLocaleDateString('pt-BR')}</td>
                     <td style="white-space:nowrap;">
                         <button class="btn-acao btn-info" onclick="verPedidoVenda(${venda.id})">📋 Ver</button>
-                        ${isAdmin() ? `<button class="btn-acao btn-danger" onclick="cancelarVenda(${venda.id})">↩️ Cancelar</button>
+                        ${isAdmin() ? `<button class="btn-acao btn-alterar" onclick="editarVenda(${venda.id})">✏️ Modificar</button>
+                        <button class="btn-acao btn-danger" onclick="cancelarVenda(${venda.id})">↩️ Cancelar</button>
                         <button class="btn-acao btn-excluir-sem-retorno" onclick="excluirVendaSemRetorno(${venda.id})">🗑️ Excluir</button>` : ''}
                     </td>
                 </tr>`;
@@ -5147,6 +5299,99 @@
 
             html += '</tbody></table></div>';
             container.innerHTML = html;
+        }
+
+        function editarVenda(id) {
+            if (!isAdmin()) { alert('Apenas o administrador pode modificar vendas.'); return; }
+            const venda = getVendas().find(v => v.id === id);
+            if (!venda) { alert('Venda não encontrada.'); return; }
+            const pedido = getPedidos().find(p => p.vendaId === id);
+            if (!pedido) { alert('Pedido vinculado não encontrado.'); return; }
+
+            editingVendaId = id;
+            openModal('modalVenda');
+            document.getElementById('tituloModalVenda').textContent = `Modificar Venda - ${pedido.numero}`;
+            document.getElementById('btnSalvarVenda').textContent = 'Salvar alterações da venda e do pedido';
+
+            const cliente = clientes.find(c => String(c.id) === String(venda.clienteId));
+            document.getElementById('vendaClienteId').value = venda.clienteId;
+            document.getElementById('vendaClienteBusca').value = cliente ? `${cliente.nome || ''} ${cliente.sobrenome || ''}`.trim() : '';
+            document.getElementById('clienteSelecionadoInfo').textContent = document.getElementById('vendaClienteBusca').value;
+            document.getElementById('clienteSelecionado').style.display = 'flex';
+            document.getElementById('vendaVendedor').value = venda.vendedor || '';
+            const localSelect = document.getElementById('vendaLocal');
+            const localOutros = document.getElementById('vendaLocalOutros');
+            if ([...localSelect.options].some(o => o.value === venda.local)) {
+                localSelect.value = venda.local;
+                localOutros.value = '';
+                localOutros.classList.remove('visible');
+            } else {
+                localSelect.value = '__outros__';
+                localOutros.value = venda.local || '';
+                localOutros.classList.add('visible');
+            }
+            const dataBase = venda.data ? new Date(venda.data) : new Date();
+            const ano = dataBase.getFullYear();
+            const mes = String(dataBase.getMonth() + 1).padStart(2, '0');
+            const dia = String(dataBase.getDate()).padStart(2, '0');
+            document.getElementById('vendaData').value = `${ano}-${mes}-${dia}`;
+
+            const produtosContainer = document.getElementById('produtosContainer');
+            produtosContainer.innerHTML = '';
+            (venda.produtos || []).forEach(produto => {
+                const div = document.createElement('div');
+                div.className = 'produto-item';
+                div.innerHTML = `<select class="vendaPneu" required></select>
+                    <input type="number" class="vendaQuantidade" placeholder="Qtd" min="1" required>
+                    <input type="number" class="vendaValorUnitario" placeholder="Valor Unitário" step="0.01" min="0" required>
+                    <select class="vendaMoeda" onchange="updateTotalPreview()"><option value="BRL">R$</option><option value="USD">US$</option></select>
+                    <button type="button" class="btn btn-danger" onclick="removerProduto(this)">✕</button>`;
+                produtosContainer.appendChild(div);
+                const select = div.querySelector('.vendaPneu');
+                populatePneuSelect(select);
+                const pneu = getEstoque().find(e => e.id === produto.pneuId);
+                if (pneu && ![...select.options].some(o => Number(o.value) === Number(produto.pneuId))) {
+                    const opt = document.createElement('option');
+                    opt.value = produto.pneuId;
+                    opt.textContent = `${pneu.marca ? pneu.marca + ' ' : ''}${pneu.medida} - ${pneu.profundidade} (Qtd atual: ${pneu.quantidade})`;
+                    select.appendChild(opt);
+                }
+                select.value = produto.pneuId;
+                div.querySelector('.vendaQuantidade').value = produto.quantidade;
+                const moeda = produto.moeda || 'BRL';
+                div.querySelector('.vendaMoeda').value = moeda;
+                div.querySelector('.vendaValorUnitario').value = moeda === 'USD'
+                    ? Number(produto.valorUnitarioUSD || 0).toFixed(2)
+                    : Number(produto.valorUnitario || 0).toFixed(2);
+                div.querySelector('.vendaQuantidade').addEventListener('input', updateTotalPreview);
+                div.querySelector('.vendaValorUnitario').addEventListener('input', updateTotalPreview);
+                div.querySelector('.vendaMoeda').addEventListener('change', updateTotalPreview);
+            });
+
+            const pagamentosContainer = document.getElementById('pagamentosContainer');
+            pagamentosContainer.innerHTML = '';
+            (venda.pagamentos || []).forEach(pagamento => {
+                const div = document.createElement('div');
+                div.className = 'pagamento-item';
+                div.innerHTML = `<select class="vendaMetodo" required onchange="toggleChequeFields(this)">
+                    <option value="Dinheiro">Dinheiro</option><option value="Cartão">Cartão</option><option value="Pix">Pix</option><option value="Cheque">Cheque</option><option value="Carteira">Carteira</option></select>
+                    <select class="vendaMoedaPagamento" onchange="updateTotalPreview()" style="flex:0 0 90px;"><option value="BRL">R$</option><option value="USD">US$</option></select>
+                    <input type="number" class="vendaValorPagamento" placeholder="Valor" step="0.01" required>
+                    <div class="chequeFields" style="display:none;"><input type="text" class="vendaChequeNome" placeholder="Nome no Cheque"><input type="text" class="vendaChequeNumero" placeholder="Nº do Cheque"><input type="text" class="vendaChequeTelefone" placeholder="Telefone"></div>
+                    <button type="button" class="btn btn-danger" onclick="removerPagamento(this)">✕</button>`;
+                pagamentosContainer.appendChild(div);
+                div.querySelector('.vendaMetodo').value = pagamento.metodo;
+                div.querySelector('.vendaMoedaPagamento').value = pagamento.moeda || 'BRL';
+                div.querySelector('.vendaValorPagamento').value = Number(pagamento.valorOriginal != null ? pagamento.valorOriginal : pagamento.valor).toFixed(2);
+                div.querySelector('.vendaChequeNome').value = pagamento.chequeNome || '';
+                div.querySelector('.vendaChequeNumero').value = pagamento.chequeNumero || '';
+                div.querySelector('.vendaChequeTelefone').value = pagamento.chequeTelefone || '';
+                toggleChequeFields(div.querySelector('.vendaMetodo'));
+            });
+
+            const gerarCreditos = document.getElementById('vendaGerarCreditos');
+            if (gerarCreditos) gerarCreditos.checked = false;
+            updateTotalPreview();
         }
 
         function filterVendas() {
