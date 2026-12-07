@@ -5021,9 +5021,10 @@
                 };
                 vendas.push(venda);
 
+                const novoPedidoId = getNextId('pedido');
                 pedido = {
-                    id: getNextId('pedido'),
-                    numero: `PED-${String(getNextId('pedido')).padStart(4, '0')}`,
+                    id: novoPedidoId,
+                    numero: `PED-${String(novoPedidoId).padStart(4, '0')}`,
                     vendaId: venda.id, clienteId, vendedor, local,
                     produtos: JSON.parse(JSON.stringify(produtos)),
                     pagamentos: JSON.parse(JSON.stringify(pagamentos)),
@@ -5150,6 +5151,34 @@
             const carteiraVenda = getCarteira().filter(c => c.vendaId === venda.id);
             carteiraVenda.forEach(c => c.pedidoNumero = pedido.numero);
 
+            // Primeiro grava e confirma o documento da filial ativa, que contém vendas e pedidos.
+            // Assim, um erro ao salvar outra filial ou a coleção de créditos não oculta uma falha
+            // de gravação do pedido principal.
+            try {
+                await salvarFilialFirebase(filialAtual);
+                const confirmacaoPedido = await db.collection('dados').doc(filialAtual).get();
+                const pedidosConfirmados = confirmacaoPedido.exists && Array.isArray(confirmacaoPedido.data().pedidos)
+                    ? confirmacaoPedido.data().pedidos : [];
+                const pedidoConfirmado = pedidosConfirmados.some(p =>
+                    String(p.vendaId) === String(venda.id) && String(p.id) === String(pedido.id)
+                );
+                if (!pedidoConfirmado) {
+                    throw new Error(`O pedido ${pedido.numero} não foi encontrado após a gravação no Firebase.`);
+                }
+            } catch (erroGravacaoPedido) {
+                console.error('Falha ao confirmar gravação do pedido:', erroGravacaoPedido);
+                alert(`Não foi possível confirmar a gravação do pedido ${pedido.numero} no Firebase.
+
+Nenhuma confirmação de sucesso será exibida. Verifique a conexão e as permissões do Firebase antes de tentar novamente.
+
+Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
+                return;
+            }
+
+            // A venda e o pedido já estão confirmados na filial ativa. Esta chamada complementa
+            // a sincronização das demais informações e da outra filial.
+            const sincronizacaoCompleta = await salvarDadosFirebase();
+
             const vendaFoiEditada = editingVendaId !== null;
             editingVendaId = null;
             closeModal('modalVenda');
@@ -5200,7 +5229,6 @@
             document.getElementById('vendaClienteBusca').value = '';
             document.getElementById('clienteSelecionado').style.display = 'none';
 
-            await salvarDadosFirebase();
             
             loadVendas();
             loadCreditos();
@@ -5209,7 +5237,11 @@
             loadEstoque();
             atualizarBadges();
             atualizarFiltrosVendedor();
-            alert(vendaFoiEditada ? `Venda e pedido ${pedido.numero} atualizados com sucesso! Estoque sincronizado.` : `Venda registrada com sucesso! Pedido ${pedido.numero} emitido.`);
+            if (sincronizacaoCompleta) {
+                alert(vendaFoiEditada ? `Venda e pedido ${pedido.numero} atualizados com sucesso! Estoque sincronizado.` : `Venda registrada com sucesso! Pedido ${pedido.numero} emitido.`);
+            } else {
+                alert(`O pedido ${pedido.numero} foi gravado e confirmado no Firebase da filial ${filialAtual}, mas houve uma falha ao sincronizar outros dados. Confira o indicador de sincronização.`);
+            }
         });
 
         function loadVendas() {
