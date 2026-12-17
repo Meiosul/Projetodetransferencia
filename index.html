@@ -2959,12 +2959,93 @@
             }
         }
 
-        async function salvarFilialFirebase(filial) {
+        // Identificadores gerados pelo Firestore (aleatórios e únicos no projeto).
+        function novoIdentificadorSeguro() {
+            return db.collection('_identificadores').doc().id;
+        }
+
+        function obterOperacaoPendente(tipo, chave = '') {
+            const storageKey = `meioSulOperacaoPendente:${filialAtual}:${tipo}:${chave}`;
+            let id = sessionStorage.getItem(storageKey);
+            if (!id) {
+                id = novoIdentificadorSeguro();
+                sessionStorage.setItem(storageKey, id);
+            }
+            return { id, storageKey };
+        }
+
+        function limparOperacaoPendente(storageKey) {
+            if (storageKey) sessionStorage.removeItem(storageKey);
+        }
+
+        async function recarregarFilialDoFirebase(filial) {
+            const snap = await db.collection('dados').doc(filial).get({ source: 'server' });
+            if (!snap.exists) throw new Error(`Os dados da filial ${filial} não foram encontrados no Firebase.`);
+            dados[filial] = snap.data();
+            return dados[filial];
+        }
+
+        async function operacaoJaConfirmada(filial, operationId) {
+            const ref = db.collection('operacoes').doc(`${filial}_${operationId}`);
+            const snap = await ref.get({ source: 'server' });
+            return snap.exists ? snap.data() : null;
+        }
+
+        async function salvarFilialFirebase(filial, opcoes = {}) {
             try {
-                // Os créditos são persistidos separadamente na coleção 'creditos'.
-                const dadosFilial = { ...dados[filial] };
-                delete dadosFilial.creditos;
-                await db.collection('dados').doc(filial).set(dadosFilial);
+                // A gravação da filial e o recibo de idempotência são atômicos.
+                // A revisão impede que uma aba/dispositivo com dados antigos sobrescreva
+                // alterações mais recentes feitas por outro usuário.
+                const docRef = db.collection('dados').doc(filial);
+                const operationId = opcoes.operationId || null;
+                const operationRef = operationId
+                    ? db.collection('operacoes').doc(`${filial}_${operationId}`)
+                    : null;
+                const revisaoEsperada = Number(dados[filial]?._revision || 0);
+                const payload = JSON.parse(JSON.stringify(dados[filial] || {}));
+                delete payload.creditos;
+
+                const resultado = await db.runTransaction(async tx => {
+                    const docAtual = await tx.get(docRef);
+                    const operacaoAtual = operationRef ? await tx.get(operationRef) : null;
+
+                    if (operacaoAtual && operacaoAtual.exists) {
+                        return { duplicate: true, revision: Number(operacaoAtual.data().revision || 0) };
+                    }
+
+                    const revisaoRemota = docAtual.exists ? Number(docAtual.data()._revision || 0) : 0;
+                    if (revisaoRemota !== revisaoEsperada) {
+                        const erro = new Error('Os dados desta filial foram alterados em outro computador ou aba. Recarregue os dados antes de tentar novamente. Nenhuma alteração desta operação foi gravada.');
+                        erro.code = 'STALE_DATA';
+                        throw erro;
+                    }
+
+                    const novaRevisao = revisaoRemota + 1;
+                    payload._revision = novaRevisao;
+                    tx.set(docRef, payload);
+                    if (operationRef) {
+                        tx.set(operationRef, {
+                            operationId,
+                            filial,
+                            tipo: opcoes.tipo || 'atualizacao',
+                            vendaId: opcoes.vendaId ?? null,
+                            pedidoId: opcoes.pedidoId ?? null,
+                            pedidoNumero: opcoes.pedidoNumero ?? null,
+                            carteiraId: opcoes.carteiraId ?? null,
+                            status: 'confirmada',
+                            revision: novaRevisao,
+                            criadoEm: firebase.firestore.FieldValue.serverTimestamp()
+                        });
+                    }
+                    return { duplicate: false, revision: novaRevisao };
+                });
+
+                if (resultado.duplicate) {
+                    await recarregarFilialDoFirebase(filial);
+                    return resultado;
+                }
+                dados[filial]._revision = resultado.revision;
+                return resultado;
             } catch (error) {
                 console.error(`Erro ao salvar filial ${filial}:`, error);
                 salvarBackupLocal();
@@ -2972,7 +3053,7 @@
             }
         }
 
-        async function salvarDadosFirebase() {
+        async function salvarDadosFirebase(opcoes = {}) {
             try {
                 const batch = db.batch();
                 for (const cliente of clientes) {
@@ -2982,8 +3063,10 @@
                 }
                 await batch.commit();
 
-                await salvarFilialFirebase('toledo');
-                await salvarFilialFirebase('filial');
+                // Prioriza a filial em uso: uma falha na outra filial não deve impedir
+                // a persistência da operação que o usuário acabou de executar.
+                if (!opcoes.pularFilialAtual) await salvarFilialFirebase(filialAtual);
+                await salvarFilialFirebase(filialAtual === 'toledo' ? 'filial' : 'toledo');
 
                 // Salva créditos das duas filiais na coleção independente do Firestore.
                 await salvarCreditosFirebase('toledo');
@@ -3066,9 +3149,11 @@
         function registrarRecebimento(dadosRecebimento) {
             const lista = getRecebimentos();
             if (dadosRecebimento.sourceKey && lista.some(r => r.sourceKey === dadosRecebimento.sourceKey)) return;
-            lista.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2,8)}`, filial: filialAtual, ...dadosRecebimento });
+            lista.push({ id: novoIdentificadorSeguro(), filial: filialAtual, ...dadosRecebimento });
         }
 
+        // IDs numéricos legados são mantidos por compatibilidade com filtros e vínculos.
+        // A revisão transacional do documento serializa sua alocação entre dispositivos.
         function getNextId(tipo) {
             const d = getDadosFilial();
             if (tipo === 'estoque') return d.nextEstoqueId++;
@@ -4789,6 +4874,22 @@
 
         document.getElementById('formVenda').addEventListener('submit', async function(e) {
             e.preventDefault();
+            if (this.dataset.gravando === '1') return;
+            this.dataset.gravando = '1';
+            const botaoSalvarVenda = document.getElementById('btnSalvarVenda');
+            if (botaoSalvarVenda) { botaoSalvarVenda.disabled = true; botaoSalvarVenda.dataset.textoOriginal = botaoSalvarVenda.textContent; botaoSalvarVenda.textContent = 'Gravando...'; }
+            try {
+            const operacaoVenda = obterOperacaoPendente('venda');
+            const vendaOperationId = operacaoVenda.id;
+            const operacaoAnterior = await operacaoJaConfirmada(filialAtual, vendaOperationId);
+            if (operacaoAnterior) {
+                await recarregarFilialDoFirebase(filialAtual);
+                limparOperacaoPendente(operacaoVenda.storageKey);
+                closeModal('modalVenda');
+                loadVendas(); loadCarteira(); carregarPedidos(); loadEstoque(); loadRecebimentos();
+                alert(`Esta operação já havia sido gravada e confirmada no Firebase. Pedido ${operacaoAnterior.pedidoNumero || ''} não foi duplicado.`);
+                return;
+            }
 
             const vendedor = document.getElementById('vendaVendedor').value.trim();
             const local = getLocalSelecionado();
@@ -4989,7 +5090,7 @@
                 });
 
                 Object.assign(venda, {
-                    clienteId, vendedor, local,
+                    operationId: vendaOperationId, clienteId, vendedor, local,
                     produtos: JSON.parse(JSON.stringify(produtos)),
                     pagamentos: JSON.parse(JSON.stringify(pagamentos)),
                     total: totalVendaBRL, totalUSD: totalVendaUSD,
@@ -4997,7 +5098,7 @@
                     data: dataVendaISO, filial: filialAtual
                 });
                 Object.assign(pedido, {
-                    vendaId: venda.id, clienteId, vendedor, local,
+                    operationId: vendaOperationId, vendaId: venda.id, clienteId, vendedor, local,
                     produtos: JSON.parse(JSON.stringify(produtos)),
                     pagamentos: JSON.parse(JSON.stringify(venda.pagamentos)),
                     total: totalVendaBRL, totalUSD: totalVendaUSD,
@@ -5012,7 +5113,7 @@
                 });
 
                 venda = {
-                    id: getNextId('venda'), clienteId, vendedor, local,
+                    id: getNextId('venda'), operationId: vendaOperationId, clienteId, vendedor, local,
                     produtos: JSON.parse(JSON.stringify(produtos)),
                     pagamentos: JSON.parse(JSON.stringify(pagamentos)),
                     total: totalVendaBRL, totalUSD: totalVendaUSD,
@@ -5024,6 +5125,7 @@
                 const novoPedidoId = getNextId('pedido');
                 pedido = {
                     id: novoPedidoId,
+                    operationId: vendaOperationId,
                     numero: `PED-${String(novoPedidoId).padStart(4, '0')}`,
                     vendaId: venda.id, clienteId, vendedor, local,
                     produtos: JSON.parse(JSON.stringify(produtos)),
@@ -5081,15 +5183,6 @@
                 usuario: usuarioLogado ? usuarioLogado.nome : ''
             }));
 
-            // Cada parcela efetivamente recebida vira um lançamento próprio no caixa.
-            pagamentos.filter(p => p.metodo !== 'Carteira').forEach((p, i) => registrarRecebimento({
-                sourceKey: `venda:${venda.id}:${venda.pagamentos.indexOf(p)}`, origem: 'Venda', vendaId: venda.id, pedidoNumero: null, clienteId: venda.clienteId,
-                vendedor: venda.vendedor, local: venda.local, metodo: p.metodo, valor: Number(p.valor) || 0,
-                moeda: p.moeda || 'BRL', valorOriginal: p.valorOriginal != null ? p.valorOriginal : Number(p.valor) || 0,
-                data: venda.data, detalhe: p.metodo === 'Cheque' ? `Cheque ${p.chequeNumero || ''} - ${p.chequeNome || ''}` : (p.moeda === 'USD' ? `US$ ${(p.valorOriginal || 0).toFixed(2)}` : ''),
-                usuario: usuarioLogado ? usuarioLogado.nome : ''
-            }));
-
             if (valorCarteira > 0) {
                 const registroCarteira = getCarteira().find(c => c.vendaId === venda.id);
                 if (registroCarteira) {
@@ -5130,7 +5223,7 @@
                     : 'Cliente não identificado';
 
                 getCreditos().push({
-                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                    id: novoIdentificadorSeguro(),
                     vendaId: venda.id,
                     pedidoNumero: pedido.numero,
                     clienteId: clienteId,
@@ -5155,21 +5248,37 @@
             // Assim, um erro ao salvar outra filial ou a coleção de créditos não oculta uma falha
             // de gravação do pedido principal.
             try {
-                await salvarFilialFirebase(filialAtual);
-                const confirmacaoPedido = await db.collection('dados').doc(filialAtual).get();
+                const resultadoGravacao = await salvarFilialFirebase(filialAtual, {
+                    operationId: vendaOperationId, tipo: editingVendaId !== null ? 'edicao_venda' : 'nova_venda',
+                    vendaId: venda.id, pedidoId: pedido.id, pedidoNumero: pedido.numero
+                });
+                if (resultadoGravacao?.duplicate) {
+                    await recarregarFilialDoFirebase(filialAtual);
+                    limparOperacaoPendente(operacaoVenda.storageKey);
+                    closeModal('modalVenda');
+                    loadVendas(); loadCarteira(); carregarPedidos(); loadEstoque(); loadRecebimentos();
+                    alert(`Esta operação já estava confirmada no Firebase. O pedido ${pedido.numero} não foi gravado novamente.`);
+                    return;
+                }
+                const [confirmacaoPedido, confirmacaoOperacao] = await Promise.all([
+                    db.collection('dados').doc(filialAtual).get({ source: 'server' }),
+                    operacaoJaConfirmada(filialAtual, vendaOperationId)
+                ]);
                 const pedidosConfirmados = confirmacaoPedido.exists && Array.isArray(confirmacaoPedido.data().pedidos)
                     ? confirmacaoPedido.data().pedidos : [];
                 const pedidoConfirmado = pedidosConfirmados.some(p =>
-                    String(p.vendaId) === String(venda.id) && String(p.id) === String(pedido.id)
+                    String(p.vendaId) === String(venda.id) && String(p.id) === String(pedido.id) && p.operationId === vendaOperationId
                 );
-                if (!pedidoConfirmado) {
-                    throw new Error(`O pedido ${pedido.numero} não foi encontrado após a gravação no Firebase.`);
+                if (!confirmacaoOperacao || !pedidoConfirmado) {
+                    throw new Error(`Não foi possível confirmar a operação ${vendaOperationId} e o pedido ${pedido.numero} no servidor.`);
                 }
+                limparOperacaoPendente(operacaoVenda.storageKey);
             } catch (erroGravacaoPedido) {
                 console.error('Falha ao confirmar gravação do pedido:', erroGravacaoPedido);
+                try { await recarregarFilialDoFirebase(filialAtual); } catch (erroReload) { console.error('Falha ao restaurar dados do servidor:', erroReload); }
                 alert(`Não foi possível confirmar a gravação do pedido ${pedido.numero} no Firebase.
 
-Nenhuma confirmação de sucesso será exibida. Verifique a conexão e as permissões do Firebase antes de tentar novamente.
+Nenhuma confirmação de sucesso será exibida. Se a operação tiver sido concluída no servidor, o identificador ${vendaOperationId} impedirá uma segunda gravação ao tentar novamente.
 
 Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
                 return;
@@ -5177,7 +5286,7 @@ Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
 
             // A venda e o pedido já estão confirmados na filial ativa. Esta chamada complementa
             // a sincronização das demais informações e da outra filial.
-            const sincronizacaoCompleta = await salvarDadosFirebase();
+            const sincronizacaoCompleta = await salvarDadosFirebase({ pularFilialAtual: true });
 
             const vendaFoiEditada = editingVendaId !== null;
             editingVendaId = null;
@@ -5241,6 +5350,19 @@ Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
                 alert(vendaFoiEditada ? `Venda e pedido ${pedido.numero} atualizados com sucesso! Estoque sincronizado.` : `Venda registrada com sucesso! Pedido ${pedido.numero} emitido.`);
             } else {
                 alert(`O pedido ${pedido.numero} foi gravado e confirmado no Firebase da filial ${filialAtual}, mas houve uma falha ao sincronizar outros dados. Confira o indicador de sincronização.`);
+            }
+            } catch (erroVenda) {
+                console.error('Erro ao processar venda:', erroVenda);
+                alert(`Não foi possível concluir a operação da venda. Nenhum sucesso será informado sem confirmação do Firebase.
+
+Detalhe: ${erroVenda.message || erroVenda}`);
+            } finally {
+                this.dataset.gravando = '0';
+                if (botaoSalvarVenda) {
+                    botaoSalvarVenda.disabled = false;
+                    botaoSalvarVenda.textContent = botaoSalvarVenda.dataset.textoOriginal || 'Registrar Venda e Emitir Pedido';
+                    delete botaoSalvarVenda.dataset.textoOriginal;
+                }
             }
         });
 
@@ -7145,9 +7267,25 @@ Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
         }
 
         async function confirmarBaixaCarteira() {
+            const botaoBaixa = document.querySelector('#modalBaixaCarteira .btn-success');
+            if (botaoBaixa?.dataset.gravando === '1') return;
+            if (botaoBaixa) { botaoBaixa.dataset.gravando = '1'; botaoBaixa.disabled = true; botaoBaixa.dataset.textoOriginal = botaoBaixa.textContent; botaoBaixa.textContent = 'Gravando...'; }
+            let baixaOperationId = null;
+            let operacaoBaixa = null;
+            try {
             const id = parseInt(document.getElementById('baixaCarteiraId').value);
             const registro = getCarteira().find(c => c.id === id);
             if (!registro) return;
+            operacaoBaixa = obterOperacaoPendente('baixa_carteira', String(id));
+            baixaOperationId = operacaoBaixa.id;
+            const baixaAnterior = await operacaoJaConfirmada(filialAtual, baixaOperationId);
+            if (baixaAnterior) {
+                await recarregarFilialDoFirebase(filialAtual);
+                limparOperacaoPendente(operacaoBaixa.storageKey);
+                closeModal('modalBaixaCarteira'); loadCarteira(); loadVendas(); loadRecebimentos();
+                alert('Esta baixa já havia sido gravada e confirmada. Nenhum recebimento duplicado foi criado.');
+                return;
+            }
             const saldoAtual = getSaldoCarteira(registro);
             const cot = getCotacao().valor || 0;
             const pagamentos = [];
@@ -7208,7 +7346,8 @@ Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
                 resumoPartes.push(`Desconto: R$ ${desconto.toFixed(2)}${motivoDesconto ? ` (${motivoDesconto})` : ''}`);
             }
             const novaBaixa = {
-                id: Date.now(),
+                id: novoIdentificadorSeguro(),
+                operationId: baixaOperationId,
                 data: agora,
                 usuario: usuarioLogado ? usuarioLogado.nome : '',
                 pagamentos,
@@ -7248,7 +7387,19 @@ Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
             }
 
             registro.status = registro.saldoRestanteBRL <= 0.009 ? 'pago' : 'aberto';
-            await salvarDadosFirebase();
+            const resultadoBaixa = await salvarFilialFirebase(filialAtual, {
+                operationId: baixaOperationId, tipo: 'baixa_carteira', carteiraId: registro.id
+            });
+            if (resultadoBaixa?.duplicate) {
+                await recarregarFilialDoFirebase(filialAtual);
+                limparOperacaoPendente(operacaoBaixa.storageKey);
+                closeModal('modalBaixaCarteira'); loadCarteira(); loadVendas(); loadRecebimentos();
+                alert('Esta baixa já estava confirmada no Firebase. Não foi criado outro recebimento.');
+                return;
+            }
+            const baixaConfirmada = await operacaoJaConfirmada(filialAtual, baixaOperationId);
+            if (!baixaConfirmada) throw new Error('A baixa foi enviada, mas não foi possível confirmar seu identificador no servidor.');
+            limparOperacaoPendente(operacaoBaixa.storageKey);
             closeModal('modalBaixaCarteira');
             loadCarteira(); loadVendas();
             if (registro.status === 'pago') {
@@ -7257,6 +7408,17 @@ Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
                     : 'Pagamento recebido e carteira quitada com sucesso!');
             } else {
                 alert(`Baixa parcial registrada.\nRecebido: ${formatMoneyBRL(totalBRL)}${desconto > 0 ? `\nDesconto: ${formatMoneyBRL(desconto)}` : ''}\nSaldo restante: ${formatMoneyBRL(registro.saldoRestanteBRL)}.`);
+            }
+            } catch (erroBaixa) {
+                console.error('Erro ao registrar baixa da carteira:', erroBaixa);
+                try { await recarregarFilialDoFirebase(filialAtual); } catch (erroReload) { console.error(erroReload); }
+                alert(`Não foi possível confirmar a baixa no Firebase.
+
+A operação usa o identificador ${baixaOperationId || 'pendente'} para impedir duplicidade caso já tenha sido concluída.
+
+Detalhe: ${erroBaixa.message || erroBaixa}`);
+            } finally {
+                if (botaoBaixa) { botaoBaixa.dataset.gravando = '0'; botaoBaixa.disabled = false; botaoBaixa.textContent = botaoBaixa.dataset.textoOriginal || '💾 Registrar recebimento'; delete botaoBaixa.dataset.textoOriginal; }
             }
         }
 
@@ -8285,9 +8447,18 @@ Detalhe: ${erroGravacaoPedido.message || erroGravacaoPedido}`);
                         }
 
                         if (confirm('Isso irá substituir todos os dados atuais. Deseja continuar?')) {
+                            // A revisão pertence ao documento atual do servidor, não ao backup antigo.
+                            const revisoesAtuais = {
+                                toledo: Number(dados.toledo?._revision || 0),
+                                filial: Number(dados.filial?._revision || 0)
+                            };
                             usuarios = dadosCompletos.usuarios;
                             clientes = dadosCompletos.clientes;
                             dados = dadosCompletos.dados;
+                            ['toledo', 'filial'].forEach(nome => {
+                                if (!dados[nome]) dados[nome] = {};
+                                dados[nome]._revision = revisoesAtuais[nome];
+                            });
                             
                             await salvarDadosFirebase();
                             carregarTudo();
