@@ -1856,8 +1856,8 @@
                 <div class="search-box">
                     <input type="text" id="searchCarteira" placeholder="Buscar cliente, vendedor ou pedido..." oninput="loadCarteira()">
                     <select id="filterCarteiraStatus" onchange="loadCarteira()">
+                        <option value="todos" selected>Todos</option>
                         <option value="aberto">Pendentes</option>
-                        <option value="todos">Todos</option>
                         <option value="pago">Pagos</option>
                     </select>
                 </div>
@@ -7066,12 +7066,53 @@ Detalhe: ${erroVenda.message || erroVenda}`);
         function formatMoneyBRL(v) { return `R$ ${(parseFloat(v)||0).toFixed(2).replace('.', ',')}`; }
         function formatMoneyUSD(v) { return `US$ ${(parseFloat(v)||0).toFixed(2)}`; }
 
+        // Retorna todas as baixas registradas. Para registros antigos que só possuem
+        // os campos resumidos, exibe uma linha histórica sem inventar pagamentos individuais.
+        function obterHistoricoBaixasCarteira(registro) {
+            if (Array.isArray(registro?.baixas) && registro.baixas.length) {
+                return registro.baixas.slice().sort((a, b) => new Date(a.data || 0) - new Date(b.data || 0));
+            }
+            const totalPago = Number(registro?.valorPagoAcumuladoBRL) || 0;
+            const desconto = Number(registro?.descontoAcumuladoBRL) || 0;
+            if (totalPago > 0 || desconto > 0 || registro?.metodoBaixa) {
+                return [{
+                    id: 'historico-legado',
+                    data: registro.dataUltimaBaixa || registro.dataBaixa || registro.data,
+                    totalBRL: totalPago,
+                    desconto,
+                    resumo: registro.metodoBaixa || 'Baixa anterior registrada (detalhes não disponíveis)',
+                    usuario: registro.usuarioBaixa || '',
+                    legado: true
+                }];
+            }
+            return [];
+        }
+
+        function renderizarHistoricoBaixasCarteira(registro) {
+            const historico = obterHistoricoBaixasCarteira(registro);
+            if (!historico.length) return '<span style="color:#999;">Nenhum pagamento</span>';
+            return `<div style="display:flex;flex-direction:column;gap:8px;min-width:220px;">${historico.map((baixa, indice) => {
+                const data = baixa.data ? new Date(baixa.data).toLocaleString('pt-BR') : 'Data não informada';
+                const valor = Number(baixa.totalBRL) || 0;
+                const desconto = Number(baixa.desconto) || 0;
+                const resumo = baixa.resumo || (Array.isArray(baixa.pagamentos) ? baixa.pagamentos.map(resumoFormaPagamento).filter(Boolean).join(' + ') : 'Pagamento registrado');
+                return `<div style="padding:8px 10px;border:1px solid #e0e0e0;border-left:3px solid #2e7d32;border-radius:5px;background:#fafafa;">
+                    <strong>Pagamento ${indice + 1} — ${data}</strong><br>
+                    <span>${resumo}</span><br>
+                    <strong style="color:#2e7d32;">Recebido: ${formatMoneyBRL(valor)}</strong>
+                    ${desconto > 0 ? `<br><span style="color:#e65100;">Desconto: ${formatMoneyBRL(desconto)}</span>` : ''}
+                    ${baixa.usuario ? `<br><small style="color:#777;">Registrado por: ${baixa.usuario}</small>` : ''}
+                    ${baixa.legado ? '<br><small style="color:#999;">Registro antigo — detalhes individuais indisponíveis</small>' : ''}
+                </div>`;
+            }).join('')}</div>`;
+        }
+
         function loadCarteira() {
             const container = document.getElementById('carteiraTable');
             if (!container) return;
             const carteira = getCarteira();
             const busca = document.getElementById('searchCarteira')?.value.toLowerCase() || '';
-            const statusFiltro = document.getElementById('filterCarteiraStatus')?.value || 'aberto';
+            const statusFiltro = document.getElementById('filterCarteiraStatus')?.value || 'todos';
 
             const pendentes = carteira.filter(c => getSaldoCarteira(c) > 0.009);
             const pagos = carteira.filter(c => getSaldoCarteira(c) <= 0.009);
@@ -7106,15 +7147,13 @@ Detalhe: ${erroVenda.message || erroVenda}`);
             }
 
             let html = `<div class="table-responsive"><table><thead><tr>
-                <th>Pedido</th><th>Cliente</th><th>Vendedor</th><th>Valor original</th><th>Saldo</th><th>Status</th><th>Data</th><th>Baixa</th><th>Ações</th>
+                <th>Pedido</th><th>Cliente</th><th>Vendedor</th><th>Valor original</th><th>Saldo</th><th>Status</th><th>Data</th><th>Histórico de pagamentos</th><th>Ações</th>
             </tr></thead><tbody>`;
             filtrados.forEach(c => {
                 const cliente = clientes.find(x => x.id === c.clienteId);
                 const nomeCliente = cliente ? `${cliente.nome || ''} ${cliente.sobrenome || ''}`.trim() : 'N/A';
                 const saldo = getSaldoCarteira(c);
                 const pago = saldo <= 0.009;
-                const historico = Array.isArray(c.baixas) ? c.baixas : [];
-                const ultima = historico.length ? historico[historico.length - 1] : null;
                 html += `<tr>
                     <td><strong>${c.pedidoNumero || 'PED-' + c.vendaId}</strong></td>
                     <td>${nomeCliente}</td>
@@ -7123,7 +7162,7 @@ Detalhe: ${erroVenda.message || erroVenda}`);
                     <td style="font-weight:bold;color:${pago ? '#2e7d32' : '#c62828'};">${formatMoneyBRL(saldo)}</td>
                     <td>${pago ? '✅ Pago' : '🟠 Pendente'}</td>
                     <td>${c.data ? new Date(c.data).toLocaleDateString('pt-BR') : 'N/A'}</td>
-                    <td>${ultima ? `${new Date(ultima.data).toLocaleDateString('pt-BR')}<br><small>${ultima.resumo || ''}</small>` : '-'}</td>
+                    <td>${renderizarHistoricoBaixasCarteira(c)}</td>
                     <td>${!pago ? `<button class="btn btn-success" onclick="darBaixaCarteira(${c.id})">💰 Receber</button>` : '<span style="color:#2e7d32;font-weight:bold;">Quitado</span>'}</td>
                 </tr>`;
             });
@@ -8678,3 +8717,4 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
     </script>
 </body>
 </html>
+                                                                        
