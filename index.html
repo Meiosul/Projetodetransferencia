@@ -1560,7 +1560,7 @@
                 </div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap;">
                     <button id="btnAdicionarPneu" class="btn btn-primary" onclick="openModal('modalEstoque')">+ Adicionar Pneu</button>
-                    <button class="btn btn-success" onclick="openModal('modalTransferenciaEstoque')">↔️ Transferência de estoque</button>
+                    <button id="btnTransferirEstoque" class="btn btn-success" onclick="openModal('modalTransferenciaEstoque')">↔️ Transferência de estoque</button>
                     <button id="btnHistoricoEstoque" class="btn btn-historico" onclick="abrirHistoricoEstoque()">📜 Histórico</button>
                 </div>
             </div>
@@ -2502,6 +2502,7 @@
                     <label>Nome de Usuário (Login)</label>
                     <input type="text" id="novoUsuarioUsername" required placeholder="Ex: joao.silva">
                     <small style="color:#666;">Usado para fazer login</small>
+                    <small style="display:block;color:#1a237e;margin-top:5px;">Perfil criado automaticamente: Vendedor (Vendas, Clientes, Pedidos e Estoque somente para consulta).</small>
                 </div>
                 <div class="form-group">
                     <label>Senha</label>
@@ -3165,33 +3166,38 @@
         }
 
         function isAdmin() {
-            // O administrador é identificado pelo cargo e, por compatibilidade,
-            // pelo usuário principal Alexandre. Assim, as permissões não dependem
-            // exclusivamente do nome de login.
             return !!(usuarioLogado && (
                 usuarioLogado.username === 'Alexandre' ||
                 String(usuarioLogado.role || '').trim().toLowerCase() === 'administrador'
             ));
         }
 
+        function isVendedor() {
+            return !!usuarioLogado &&
+                String(usuarioLogado.role || '').trim().toLowerCase() === 'vendedor';
+        }
+
         function aplicarPermissoesUsuario() {
             const admin = isAdmin();
-            const tabRecebimentos = document.getElementById('tabRecebimentos');
-            const conteudoRecebimentos = document.getElementById('recebimentos');
-            if (tabRecebimentos) tabRecebimentos.style.display = admin ? '' : 'none';
-            if (conteudoRecebimentos && !admin && conteudoRecebimentos.classList.contains('active')) {
-                conteudoRecebimentos.classList.remove('active');
-                const estoqueTab = document.querySelector('.tab-btn[data-tab="estoque"]');
-                const estoqueConteudo = document.getElementById('estoque');
-                if (estoqueTab) estoqueTab.classList.add('active');
-                if (estoqueConteudo) estoqueConteudo.classList.add('active');
-            }
-            ['btnAdicionarPneu', 'btnHistoricoEstoque'].forEach(id => {
+            const vendedor = isVendedor();
+            const abasPermitidasVendedor = new Set(['estoque', 'vendas', 'clientes', 'pedidos']);
+
+            document.querySelectorAll('.tab-btn').forEach(tab => {
+                const nome = tab.dataset.tab;
+                tab.style.display = admin || !vendedor || abasPermitidasVendedor.has(nome) ? '' : 'none';
+            });
+            document.querySelectorAll('.tab-content').forEach(painel => {
+                const permitido = admin || !vendedor || abasPermitidasVendedor.has(painel.id);
+                if (!permitido) painel.classList.remove('active');
+            });
+
+            ['btnAdicionarPneu', 'btnTransferirEstoque', 'btnHistoricoEstoque'].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.style.display = admin ? '' : 'none';
             });
             if (typeof loadEstoque === 'function') loadEstoque();
             if (typeof loadVendas === 'function') loadVendas();
+            if (admin && typeof carregarContas === 'function') carregarContas();
         }
 
         function isCurrentUser(username) {
@@ -3597,6 +3603,7 @@
 
         document.getElementById('formIncluirEstoque').addEventListener('submit', async function(e) {
             e.preventDefault();
+            if (!isAdmin()) { alert('Somente o administrador pode alterar o estoque.'); return; }
             
             const qtdNova = parseInt(document.getElementById('incluirQuantidade').value);
             let valorNovo = parseFloat(document.getElementById('incluirValorUnitario').value);
@@ -3741,6 +3748,7 @@
 
         document.getElementById('formAlterarEstoque').addEventListener('submit', async function(e) {
             e.preventDefault();
+            if (!isAdmin()) { alert('Somente o administrador pode alterar o estoque.'); return; }
             
             const id = parseInt(document.getElementById('alterarProdutoId').value);
             const estoque = getEstoque();
@@ -3884,6 +3892,7 @@
 
         document.getElementById('formEstoque').addEventListener('submit', async function(e) {
             e.preventDefault();
+            if (!isAdmin()) { alert('Somente o administrador pode alterar o estoque.'); return; }
 
             let profundidade = document.getElementById('estoqueProfundidade').value;
             if (profundidade === '__custom__') {
@@ -4137,6 +4146,7 @@
 
         document.getElementById('formTransferenciaEstoque').addEventListener('submit', async function(e) {
             e.preventDefault();
+            if (!isAdmin()) { alert('Somente o administrador pode alterar o estoque.'); return; }
 
             const origem = filialAtual;
             const destino = document.getElementById('transferenciaDestino').value;
@@ -4402,7 +4412,7 @@
                         <div class="grupo-header" onclick="toggleGrupo(this)">
                             <h3>📦 ${chave}</h3>
                             <div class="grupo-total">
-                                ${totalQtd} unid. | ${adminEstoque ? `Valor médio: R$ ${valorMedio.toFixed(2)} | ` : ''}Total: R$ ${totalValor.toFixed(2)}
+                                ${totalQtd} unid. ${adminEstoque ? `| Valor médio: R$ ${valorMedio.toFixed(2)} | Total: R$ ${totalValor.toFixed(2)}` : ''}
                             </div>
                         </div>
                         <div class="grupo-body">
@@ -4418,8 +4428,7 @@
                                             ${adminEstoque ? '<th>Valor Médio</th>' : ''}
                                             <th>Valor Venda</th>
                                             <th>Valor Mínimo</th>
-                                            <th>Moeda</th>
-                                            <th>Ações</th>
+                                            ${adminEstoque ? '<th>Moeda</th><th>Ações</th>' : ''}
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -4448,13 +4457,13 @@
                             ${adminEstoque ? `<td>${valorDisplay}</td>` : ''}
                             <td>${(() => { const v=obterValoresVendaDupla(item,'venda'); return `R$ ${v.brl.toFixed(2)}<br><span class="valor-dolar">US$ ${v.usd.toFixed(2)}</span>`; })()}</td>
                             <td>${(() => { const v=obterValoresVendaDupla(item,'minimo'); return `R$ ${v.brl.toFixed(2)}<br><span class="valor-dolar">US$ ${v.usd.toFixed(2)}</span>`; })()}</td>
-                            <td>${moedaDisplay}</td>
+                            ${adminEstoque ? `<td>${moedaDisplay}</td>
                             <td>
                                 <button class="btn btn-incluir" onclick="abrirModalIncluir(${item.id})">➕ Incluir</button>
                                 <button class="btn btn-alterar" onclick="abrirModalAlterar(${item.id})">✏️ Alterar</button>
                                 <button class="btn btn-danger" onclick="removerEstoque(${item.id})">🗑️ Remover</button>
                                 <button class="btn btn-historico" onclick="abrirHistoricoEstoque(${item.id})">📜 Histórico</button>
-                            </td>
+                            </td>` : ''}
                         </tr>
                     `;
                 });
@@ -8267,51 +8276,54 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
 
         document.getElementById('formNovoUsuario').addEventListener('submit', async function(e) {
             e.preventDefault();
-
             if (!isAdmin()) {
-                alert('Apenas o administrador (Alexandre) pode criar novos usuários.');
-                closeModal('modalNovoUsuario');
+                alert('Apenas o administrador pode criar contas.');
                 return;
             }
-
+            const form = this;
+            const submit = form.querySelector('button[type="submit"]');
             const nome = document.getElementById('novoUsuarioNome').value.trim();
             const username = document.getElementById('novoUsuarioUsername').value.trim();
             const senha = document.getElementById('novoUsuarioSenha').value;
             const confirmarSenha = document.getElementById('novoUsuarioConfirmarSenha').value;
 
-            if (!nome || !username || !senha) {
-                alert('Preencha todos os campos.');
-                return;
+            if (!nome || !username || !senha) return alert('Preencha todos os campos.');
+            if (!/^[A-Za-z0-9._-]{3,40}$/.test(username)) return alert('O login deve ter de 3 a 40 caracteres e usar apenas letras, números, ponto, hífen ou sublinhado.');
+            if (senha.length < 6) return alert('A senha deve ter pelo menos 6 caracteres.');
+            if (senha !== confirmarSenha) return alert('As senhas não coincidem.');
+            if (usuarios.some(u => String(u.username || '').toLowerCase() === username.toLowerCase())) {
+                return alert('Este nome de usuário já está em uso.');
             }
 
-            if (senha.length < 6) {
-                alert('A senha deve ter pelo menos 6 caracteres.');
-                return;
+            submit.disabled = true;
+            const textoOriginal = submit.textContent;
+            submit.textContent = 'Salvando conta...';
+            try {
+                // A coleção usuarios não era persistida por salvarDadosFirebase().
+                // A conta agora é gravada diretamente em um documento próprio no Firestore.
+                const userRef = db.collection('usuarios').doc(username);
+                const existente = await userRef.get();
+                if (existente.exists) throw new Error('Este login já existe no banco de dados.');
+                await userRef.set({
+                    username, password: senha, nome, role: 'Vendedor', ativo: true,
+                    criadoEm: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                closeModal('modalNovoUsuario');
+                form.reset();
+                document.getElementById('forcaSenhaNovo').className = 'password-strength';
+                const salvo = await userRef.get();
+                if (salvo.exists && !usuarios.some(u => u.username === username)) {
+                    usuarios.push({ id: salvo.id, ...salvo.data() });
+                }
+                carregarContas();
+                alert('Conta de vendedor criada e salva no Firebase com sucesso.');
+            } catch (error) {
+                console.error('Erro ao criar conta de vendedor:', error);
+                alert('Não foi possível criar a conta. Verifique a conexão e as permissões do Firebase. Detalhe: ' + (error.message || error));
+            } finally {
+                submit.disabled = false;
+                submit.textContent = textoOriginal;
             }
-
-            if (senha !== confirmarSenha) {
-                alert('As senhas não coincidem.');
-                return;
-            }
-
-            if (usuarios.find(u => u.username === username)) {
-                alert('Este nome de usuário já está em uso.');
-                return;
-            }
-
-            usuarios.push({
-                username: username,
-                password: senha,
-                nome: nome,
-                role: 'Usuário'
-            });
-
-            closeModal('modalNovoUsuario');
-            
-            await salvarDadosFirebase();
-            
-            carregarContas();
-            alert('Usuário criado com sucesso!');
         });
 
         function abrirAlterarSenha(username) {
@@ -8398,16 +8410,20 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
 
             const user = usuarios.find(u => u.username === username);
             if (user) {
-                user.password = novaSenha;
-                closeModal('modalAlterarSenha');
-                
-                await salvarDadosFirebase();
-                
-                carregarContas();
-                alert('Senha alterada com sucesso!');
-
-                if (usuarioLogado && usuarioLogado.username === username) {
-                    usuarioLogado.password = novaSenha;
+                try {
+                    const userRef = db.collection('usuarios').doc(user.id || user.username);
+                    await userRef.update({
+                        password: novaSenha,
+                        senhaAlteradaEm: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                    user.password = novaSenha;
+                    if (usuarioLogado && usuarioLogado.username === username) usuarioLogado.password = novaSenha;
+                    closeModal('modalAlterarSenha');
+                    carregarContas();
+                    alert('Senha alterada com sucesso.');
+                } catch (error) {
+                    console.error('Erro ao alterar senha:', error);
+                    alert('Não foi possível salvar a nova senha no Firebase: ' + (error.message || error));
                 }
             }
         });
@@ -8434,10 +8450,16 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
             }
 
             if (confirm(`Tem certeza que deseja remover o usuário "${username}"?`)) {
-                usuarios = usuarios.filter(u => u.username !== username);
-                await salvarDadosFirebase();
-                carregarContas();
-                alert('Usuário removido com sucesso!');
+                const usuario = usuarios.find(u => u.username === username);
+                try {
+                    await db.collection('usuarios').doc(usuario?.id || username).delete();
+                    usuarios = usuarios.filter(u => u.username !== username);
+                    carregarContas();
+                    alert('Usuário removido com sucesso.');
+                } catch (error) {
+                    console.error('Erro ao remover usuário:', error);
+                    alert('Não foi possível remover a conta no Firebase: ' + (error.message || error));
+                }
             }
         }
 
@@ -8589,7 +8611,12 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
         // =========================================================================
         document.querySelectorAll('.tab-btn').forEach(btn => {
             btn.addEventListener('click', function() {
-                if (this.dataset.tab === 'recebimentos' && !isAdmin()) {
+                const abaSolicitada = this.dataset.tab;
+                if (isVendedor() && !['estoque', 'vendas', 'clientes', 'pedidos'].includes(abaSolicitada)) {
+                    alert('Seu perfil de vendedor não possui acesso a esta aba.');
+                    return;
+                }
+                if (abaSolicitada === 'recebimentos' && !isAdmin()) {
                     alert('Apenas o administrador pode acessar os recebimentos.');
                     return;
                 }
