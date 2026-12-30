@@ -2251,7 +2251,13 @@
                 <div class="campo-vendedor">
                     <div class="form-group">
                         <label>Vendedor</label>
-                        <input type="text" id="vendaVendedor" placeholder="Nome do vendedor" required>
+                        <select id="vendaVendedor" required>
+                            <option value="">Selecione o vendedor</option>
+                            <option value="Eduardo">Eduardo</option>
+                            <option value="Alexandre">Alexandre</option>
+                            <option value="Nairton">Nairton</option>
+                            <option value="Toninho">Toninho</option>
+                        </select>
                     </div>
                     <div class="form-group">
                         <label>Local</label>
@@ -5483,7 +5489,15 @@ Detalhe: ${erroVenda.message || erroVenda}`);
             document.getElementById('vendaClienteBusca').value = cliente ? `${cliente.nome || ''} ${cliente.sobrenome || ''}`.trim() : '';
             document.getElementById('clienteSelecionadoInfo').textContent = document.getElementById('vendaClienteBusca').value;
             document.getElementById('clienteSelecionado').style.display = 'flex';
-            document.getElementById('vendaVendedor').value = venda.vendedor || '';
+            const seletorVendedorEdicao = document.getElementById('vendaVendedor');
+            const vendedorSalvoEdicao = (venda.vendedor || '').trim();
+            if (vendedorSalvoEdicao && !Array.from(seletorVendedorEdicao.options).some(opcao => opcao.value === vendedorSalvoEdicao)) {
+                const opcaoHistorica = document.createElement('option');
+                opcaoHistorica.value = vendedorSalvoEdicao;
+                opcaoHistorica.textContent = `${vendedorSalvoEdicao} (registro anterior)`;
+                seletorVendedorEdicao.appendChild(opcaoHistorica);
+            }
+            seletorVendedorEdicao.value = vendedorSalvoEdicao;
             const localSelect = document.getElementById('vendaLocal');
             const localOutros = document.getElementById('vendaLocalOutros');
             if ([...localSelect.options].some(o => o.value === venda.local)) {
