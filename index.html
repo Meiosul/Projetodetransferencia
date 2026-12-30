@@ -3197,6 +3197,8 @@
             });
             if (typeof loadEstoque === 'function') loadEstoque();
             if (typeof loadVendas === 'function') loadVendas();
+            const backupInfo = document.getElementById('backupInfo');
+            if (backupInfo) backupInfo.style.display = vendedor && !admin ? 'none' : '';
             if (admin && typeof carregarContas === 'function') carregarContas();
         }
 
@@ -8249,6 +8251,7 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
                         </div>
                         <div class="conta-actions">
                             ${isAdminUser ? `
+                                ${!isAdminUserAccount ? `<button class="btn btn-info" onclick="editarNomeUsuario('${user.username}')">✏️ Alterar Nome</button>` : ''}
                                 <button class="btn btn-warning" onclick="abrirAlterarSenha('${user.username}')">🔑 Alterar Senha</button>
                                 ${!isAdminUserAccount ? `<button class="btn btn-danger" onclick="removerUsuario('${user.username}')">🗑️ Remover</button>` : ''}
                             ` : `
@@ -8259,6 +8262,41 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
                 `;
             });
             container.innerHTML = html;
+        }
+
+        async function editarNomeUsuario(username) {
+            if (!isAdmin()) {
+                alert('Apenas o administrador pode alterar o nome de outras contas.');
+                return;
+            }
+            const usuario = usuarios.find(u => String(u.username) === String(username));
+            if (!usuario) return alert('Conta não encontrada.');
+
+            const nomeAtual = String(usuario.nome || '');
+            const novoNome = prompt('Digite o novo nome para a conta ' + username + ':', nomeAtual);
+            if (novoNome === null) return;
+            const nome = novoNome.trim();
+            if (!nome) return alert('O nome não pode ficar vazio.');
+            if (nome.length > 100) return alert('O nome deve ter no máximo 100 caracteres.');
+            if (nome === nomeAtual) return;
+
+            try {
+                const ref = db.collection('usuarios').doc(username);
+                const doc = await ref.get();
+                if (!doc.exists) throw new Error('A conta não foi encontrada no Firebase.');
+                await ref.update({ nome, atualizadoEm: firebase.firestore.FieldValue.serverTimestamp() });
+                usuario.nome = nome;
+                carregarContas();
+                if (isCurrentUser(username)) {
+                    const nomeTopo = document.getElementById('currentUserName');
+                    if (nomeTopo) nomeTopo.textContent = nome;
+                    usuarioLogado.nome = nome;
+                }
+                alert('Nome da conta alterado com sucesso.');
+            } catch (error) {
+                console.error('Erro ao alterar nome da conta:', error);
+                alert('Não foi possível alterar o nome. Verifique a conexão e as permissões do Firebase. Detalhe: ' + (error.message || error));
+            }
         }
 
         function abrirNovoUsuario() {
@@ -8467,6 +8505,14 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
         // EXPORTAR E IMPORTAR BACKUP
         // =========================================================================
         function exportarBackup() {
+            if (isVendedor() && !isAdmin()) {
+                alert('Seu perfil de vendedor não tem permissão para exportar backups.');
+                return;
+            }
+            if (!isAdmin()) {
+                alert('Apenas o administrador pode exportar backups.');
+                return;
+            }
             const dadosCompletos = {
                 usuarios: usuarios,
                 clientes: clientes,
@@ -8489,6 +8535,14 @@ Detalhe: ${erroBaixa.message || erroBaixa}`);
         }
 
         function importarBackup() {
+            if (isVendedor() && !isAdmin()) {
+                alert('Seu perfil de vendedor não tem permissão para importar backups.');
+                return;
+            }
+            if (!isAdmin()) {
+                alert('Apenas o administrador pode importar backups.');
+                return;
+            }
             const input = document.createElement('input');
             input.type = 'file';
             input.accept = '.json';
